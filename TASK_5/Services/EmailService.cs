@@ -1,5 +1,10 @@
-﻿using System.Net;
-using System.Net.Mail;
+﻿using Google.Apis.Auth.OAuth2;
+using Google.Apis.Auth.OAuth2.Flows;
+using Google.Apis.Auth.OAuth2.Responses;
+using Google.Apis.Gmail.v1;
+using Google.Apis.Services;
+using MimeKit;
+using Microsoft.AspNetCore.WebUtilities;
 using System.Threading.Channels;
 
 namespace TASK_5.Services
@@ -44,37 +49,75 @@ namespace TASK_5.Services
         }
 
         private async Task SendEmailAsync(
-            string email,
-            string link,
-            CancellationToken cancellationToken)
+    string email,
+    string link,
+    CancellationToken cancellationToken)
         {
-            string sender = _configuration["EmailSettings:Email"]!;
-            string password = _configuration["EmailSettings:Password"]!;
-
-            using var smtp = new SmtpClient("smtp.gmail.com", 587)
+            var clientSecrets = new ClientSecrets
             {
-                EnableSsl = true,
-                Credentials = new NetworkCredential(sender, password)
+                ClientId = _configuration["Gmail:ClientId"],
+                ClientSecret = _configuration["Gmail:ClientSecret"]
             };
 
-            using var message = new MailMessage
+            var token = new TokenResponse
             {
-                From = new MailAddress(sender, "User Management"),
-                Subject = "Confirm your email",
-                Body = $"""
+                RefreshToken = _configuration["Gmail:RefreshToken"]
+            };
+
+            using var flow = new GoogleAuthorizationCodeFlow(
+                new GoogleAuthorizationCodeFlow.Initializer
+                {
+                    ClientSecrets = clientSecrets,
+                    Scopes = new[] { GmailService.Scope.GmailSend }
+                });
+
+            var credential = new UserCredential(flow, "user", token);
+
+            await credential.RefreshTokenAsync(cancellationToken);
+
+            using var gmailService = new GmailService(
+                new BaseClientService.Initializer
+                {
+                    HttpClientInitializer = credential,
+                    ApplicationName = "Itransition-Task-5"
+                });
+
+            var message = new MimeMessage();
+
+            message.From.Add(new MailboxAddress(
+                "User Management",
+                _configuration["Gmail:Email"]!));
+
+            message.To.Add(MailboxAddress.Parse(email));
+
+            message.Subject = "Confirm your email";
+
+            message.Body = new TextPart("html")
+            {
+                Text = $"""
                     <h2>Welcome!</h2>
                     <p>Please confirm your email address.</p>
-                    <a href="{WebUtility.HtmlEncode(link)}">
+                    <a href="{System.Net.WebUtility.HtmlEncode(link)}">
                         Confirm email
                     </a>
                     <p>This link expires in 24 hours.</p>
-                    """,
-                IsBodyHtml = true
+                    """
             };
 
-            message.To.Add(email);
+            using var stream = new MemoryStream();
 
-            await smtp.SendMailAsync(message, cancellationToken);
+            await message.WriteToAsync(stream, cancellationToken);
+
+            var gmailMessage = new Google.Apis.Gmail.v1.Data.Message
+            {
+                Raw = WebEncoders.Base64UrlEncode(stream.ToArray())
+            };
+
+            await gmailService.Users.Messages
+                .Send(gmailMessage, "me")
+                .ExecuteAsync(cancellationToken);
         }
+
+        
     }
 }
